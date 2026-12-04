@@ -242,6 +242,13 @@ torch_dep = declare_dependency(
     link_args: torch_link_args,
 )
 
+# Create the RPATH/RUNPATH entries required for the shared objects we link against if targeting Linux
+if cpp_compiler.get_id() == 'gcc'
+    install_rpath = ('$ORIGIN' / '..' / base_torch_library_path) + ':' + ('$ORIGIN' / '..' / 'nvidia' / 'cu13' / 'lib')
+else
+    install_rpath = default()
+endif
+
 ## Now it's time to build up our compiler options
 
 # The first step is to make sure out CUDA compiler targets the same C++ standard as the C++ compiler
@@ -304,6 +311,7 @@ py.extension_module(
     limited_api: python_stable_abi_target,
     subdir: package_directory,
     install: true,
+    install_rpath: install_rpath,
 )
 
 # Install the standard python source files
