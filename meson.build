@@ -30,6 +30,9 @@ native_source_files = [
 ]
 python_source_directory = source_directory / 'python'
 python_source_files = [ python_source_directory / '__init__.py', python_source_directory / '__main__.py' ]
+template_source_directory = source_directory / 'templates'
+dynamic_metadata_toml = template_source_directory / 'dynamic_metadata.toml.in'
+dynamic_metadata_json = template_source_directory / 'dynamic_metadata.json.in'
 
 # Define the module that will contain our build version information
 version_module = 'version.py'
@@ -55,6 +58,12 @@ cuda_arch_list = '7.5;8.6;8.7;8.9;9.0;10.0;12.0+PTX'
 
 # These are the modules we require from the CUDA Toolkit. For now, all we need is the main cuda runtime.
 cuda_modules = ['cudart']
+
+# Generate the dynamic metadata files pinning the required CUDA runtime version
+conf_data = configuration_data()
+conf_data.set('CUDART', cuda_target + '.*')
+configure_file(input: dynamic_metadata_toml, output: 'dynamic_metadata.toml', configuration: conf_data)
+configure_file(input: dynamic_metadata_json, output: 'dynamic_metadata.json', configuration: conf_data)
 
 # These are paths and module names related to the PyTorch dependency. Note that they are relative to wherever the
 # PyTorch package is installed, we'll fill in the actual location later.
