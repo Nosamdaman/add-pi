@@ -245,6 +245,7 @@ torch_dep = declare_dependency(
 # Create the RPATH/RUNPATH entries required for the shared objects we link against if targeting Linux
 if cpp_compiler.get_id() == 'gcc'
     install_rpath = ('$ORIGIN' / '..' / base_torch_library_path) + ':' + ('$ORIGIN' / '..' / 'nvidia' / 'cu13' / 'lib')
+    message('Desired install rpath is: ' + install_rpath)
 else
     install_rpath = default()
 endif
