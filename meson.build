@@ -55,8 +55,9 @@ torch_library_names = ['torch', 'c10', 'c10_cuda', 'torch_cpu', 'torch_cuda']
 # This will be the name of the compiled shared library
 native_so_module = '_native'
 
-# These are the compilers we support
+# These are the compilers/linkers we support
 cpp_compilers = ['gcc', 'msvc']
+cpp_linkers = ['ld.bfd', 'link']
 cuda_compilers = ['nvcc']
 
 # Define the common macro defines
@@ -123,10 +124,13 @@ msvc_cpp_args = [
     '/wd4068',
 ]
 
-# Get and validate our compilers
+# Get and validate our compilers and linker
 cpp_compiler = meson.get_compiler('cpp')
 if cpp_compiler.get_id() not in cpp_compilers
     error('C++ compiler "' + cpp_compiler.get_id() + '" is not supported')
+endif
+if cpp_compiler.get_linker_id() not in cpp_linkers
+    error('C++ linker "' + cpp_compiler.get_linker_id() + '" is not supported')
 endif
 cuda_compiler = meson.get_compiler('cuda')
 if cuda_compiler.get_id() not in cuda_compilers
@@ -145,12 +149,23 @@ foreach torch_include: base_torch_include_paths
 endforeach
 torch_library_path = py_platlib / base_torch_library_path
 torch_libraries = []
+torch_link_args = []
+if cpp_compiler.get_linker_id() == 'ld.bfd'
+    torch_link_args += '-L' + torch_library_path
+endif
 foreach torch_library_name: torch_library_names
-    torch_libraries += cpp_compiler.find_library(torch_library_name, dirs: torch_library_path, required: true)
+    cur_lib = cpp_compiler.find_library(torch_library_name, dirs: torch_library_path, required: true)
+    if cpp_compiler.get_linker_id() == 'ld.bfd'
+        torch_link_args += '-l' + torch_library_name
+    elif cpp_compiler.get_linker_id() == 'link'
+        torch_libraries += cur_lib
+    endif
 endforeach
+
 torch_dep = declare_dependency(
     include_directories: torch_includes,
-    dependencies: [torch_libraries, cuda_dep]
+    dependencies: [torch_libraries],
+    link_args: torch_link_args,
 )
 
 ## Now it's time to build up our compiler options
