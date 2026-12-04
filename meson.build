@@ -4,8 +4,21 @@ project(
     default_options: ['cpp_std=c++20',
     'python.install_env=auto'],
     meson_version: '>= 1.3',
-    version: '0.1.0',
+    version: run_command(
+        find_program('python', 'python3'),
+        'utils' / 'version_processor.py',
+        '--git',
+        find_program('git'),
+        '--repo',
+        meson.project_source_root(),
+        'version',
+        check: true,
+    ).stdout().strip(),
 )
+
+# Get the python installation we'll install into. Note that we use pure: false here as we want both the native and non-
+# native code to be installed into the same platform native location.
+py = import('python').find_installation(modules: ['torch'], pure: false)
 
 # Define all the source code
 source_directory = 'src'
@@ -16,15 +29,16 @@ native_source_files = [
     native_source_directory / 'registry.cpp',
 ]
 python_source_directory = source_directory / 'python'
-python_source_files = [ python_source_directory / '__init__.py' ]
+python_source_files = [ python_source_directory / '__init__.py', python_source_directory / '__main__.py' ]
+
+# Define the module that will contain our build version information
+version_module = 'version.py'
+
+# Define the name of the file that will contain the git version information when building from outside a git checkout
+version_file = 'VERSION.txt'
 
 # Get the name of the directory we'll install the package into, this will be the project name
 package_directory = meson.project_name()
-
-# Get the python installation we'll install into. Note that we use pure: false here as we want both the native and non-
-# native code to be installed into the same platform native location.
-py = import('python').find_installation(modules: ['torch'], pure: false)
-
 
 # Define our stable ABI targets
 python_stable_abi_target = '3.12'
@@ -124,6 +138,66 @@ msvc_cpp_args = [
     '/wd4068',
 ]
 
+# These are helper scripts used to get information required during setup. They are written in Python since that's the
+# one platform independent tool we know we'll have access to.
+utils_dir = 'utils'
+version_processor = files(utils_dir / 'version_processor.py')
+
+# Find the git executable
+git = find_program('git')
+
+# Handle dynamic versioning with source distributions
+#
+# In order to improve our ability to debug issues and maintain single sources of truth for information, we use VCS (git)
+# as our source of truth for version information. The is a little involved, so bear with me.
+#
+# The canonical source of for the version of this software is based on the latest annotated git tag that the current
+# commit descends from. In practice, that commit should be semver compliant (major.minor.patch). From that tag, we count
+# how many commits away we are in order to build the PEP-compliant version presented to the build frontend. This will be
+# formated as X.Y.Z.postA (or X.Y.Z if we're on the tag commit). Additionally, we embed the full hash of the commit the
+# tag refers to in our build and whether or not the checkout was dirty at build time. All this information can be
+# extracted at configuration time with the git describe command.
+#
+# In addition to configuring the version property of this meson project, we'll also generate a python module named
+# version that contains all this build information so users can query it at runtime. This is necessary as information
+# such as the commit hash or the dirty status cannot be embedded in a PEP-compliant version string.
+#
+# Doing this is non-trivial and is why the version_processor script exists. That script is run initially in the project
+# definition in order to get the PEP-compliant version that gets passed to the Python build front-end. That process will
+# fail however if we try to build from just a source distribution. SDists strip all the VCS data out, leaving with us
+# with just our project definitions and the source code itself. To solve this issue, we'll leverage an advanced feature
+# within meson: sdist scripts. This lets us run arbitrary scripts during the creation of source distributions. Our sdist
+# script does two things. Firstly, it creates a new file named "VERSION.txt" at the root of the repository which
+# contains the output of the git describe command as computed when the sdist is built. Secondly, it rewrites this very
+# meson.build file, hard-coding in the current PEP-compliant version string at the top-level project definition. That
+# second part makes it so that sdist builds don't fail immediately because there is no git information. The first part
+# then lets us generate our version module without needing to query git again.
+#
+# The following block of code is responsible for setting most of the above process up. It begins by checking for the
+# existence of the VERSION.txt file. If it exists, we're building from a source distribution and that file is parsed and
+# the pre-baked version information extracted. If it doesn't exist, we're building from a normal checkout, and the
+# version information can be queried from git directly. Additionally, we'll add our sdist script so that the version
+# information we just extracted gets baked into source distributions.
+fs = import('fs')
+if fs.is_file(version_file)
+    describe_string = fs.read(version_file).strip()
+    bake_version = true
+else
+    describe_string = run_command(
+        py,
+        version_processor,
+        '--git',
+        git,
+        '--repo',
+        meson.project_source_root(),
+        'raw',
+        check: true,
+    ).stdout().strip()
+    bake_version = false
+    meson.add_dist_script(py, version_processor, '--version-string', describe_string, 'rewrite', 'VERSION.txt')
+endif
+message('Buiding version based on git describe string: ' + describe_string)
+
 # Get and validate our compilers and linker
 cpp_compiler = meson.get_compiler('cpp')
 if cpp_compiler.get_id() not in cpp_compilers
@@ -189,6 +263,35 @@ elif cpp_compiler.get_id() == 'msvc'
     cpp_args += msvc_cpp_args
     cuda_args += msvc_cuda_args
 endif
+
+# Define a custom target that will generate the version.py module dynamically
+#
+# This is the second (or third depending on how you count the top-level project function) step of the dynamic version
+# generation process described earlier. Here we'll again use the version_processor script, this time to actually
+# generate the version module. We'll either pass the script the version string directly if we're building from a source
+# distribution or have the script get that information dynamically if we're building from a checkout. This is important
+# as it allows for editable/development installs to automatically re-generate the version information during the
+# development process. Because this target is always stale, any change to the checked-out source code will affect this
+# module.
+version_command = [py, version_processor]
+if bake_version
+    version_command += ['--version-string', describe_string]
+else
+    version_command += ['--git', git, '--repo', meson.project_source_root()]
+endif
+version_command += ['generate']
+version_command += ['--cpython-version', python_stable_abi_target]
+version_command += ['--pytorch-version', pytorch_stable_abi_target]
+version_command += ['--cuda-version', cuda_target]
+version_command += ['@OUTPUT@']
+custom_target(
+    version_module,
+    output: version_module,
+    command: version_command,
+    build_always_stale: true,
+    install: true,
+    install_dir: py.get_install_dir() / package_directory,
+)
 
 # Build the extension module
 py.extension_module(
